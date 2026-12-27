@@ -21,8 +21,9 @@ const ses = new SESv2Client({
  */
 export async function sendVerificationOtpEmail(email: string, otp: string): Promise<void> {
   if (!emailFrom) {
+    // Fail loudly: silently skipping leaves the user stuck waiting for a code that never comes.
     console.error("[auth] EMAIL_FROM is not configured — cannot send verification email.");
-    return;
+    throw new Error("Verification email is not configured (EMAIL_FROM missing)");
   }
 
   const subject = "Your Omventa verification code";

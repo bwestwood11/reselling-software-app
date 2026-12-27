@@ -1,5 +1,5 @@
 // Sold detection for Mercari and Poshmark (every SOLD_CHECK_INTERVAL_MINUTES), run by the SERVER over the user's sticky
-// Bright Data residential IP — the no-extension counterpart of the extension's sweeps.
+// residential IP — the no-extension counterpart of the extension's sweeps.
 //
 // It reuses MarketplaceStatusService for everything but the reading: the same interval claim on
 // MarketplaceConnection.lastPolledAt (so the server and an extension can never both sweep the

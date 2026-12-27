@@ -10,15 +10,18 @@
 //      try plain HTTP through the same sticky IP, presenting the Cloudflare clearance cookies a
 //      previous browser run earned (cf_clearance is bound to IP + User-Agent, which is why both
 //      are kept stable per user). Only when Cloudflare challenges do we fall back to a real
-//      headless browser on that same IP, which solves the challenge, makes the call from inside
-//      the page, and saves the fresh clearance for next time. Images/fonts/trackers are blocked
-//      in that browser to keep its bandwidth down.
+//      browser on that same IP — a Browserbase remote browser when BROWSERBASE_API_KEY is set
+//      (it solves challenges; routed through the user's own residential proxy session), else
+//      the local headless Chromium — which makes the call from inside the page and saves the
+//      fresh clearance, plus the browser's User-Agent it is bound to, for next time.
+//      Images/fonts/trackers are blocked in that browser to keep its bandwidth down.
 //
 // Auth is the user's Mercari Bearer token + CSRF token stored on the MarketplaceConnection by the
 // extension's connect-token flow. (An in-app Mercari login that removes the extension from
 // onboarding entirely is the next phase.)
 //
-// Enabled only when BOTH the Bright Data env vars and MERCARI_SERVER_PUBLISH=true are set.
+// Enabled only when BOTH the IPRoyal residential proxy and MERCARI_SERVER_PUBLISH=true
+// are set.
 
 import type { MarketplaceConnection, MarketplaceType, PrismaClient } from "@repo/db";
 import type { Page as PlaywrightPage } from "playwright";
@@ -35,6 +38,7 @@ import {
   type ProxiedFetchContext,
 } from "../proxy/proxy-fetch";
 import { recordProxyUsage } from "../proxy/proxy-usage.service";
+import { useBrowserbaseForCloudflare } from "../playwright/browserbase";
 import {
   ImageDownloadError,
   downloadAndPrepareImage,
@@ -84,8 +88,36 @@ class MercariCloudflareBrowser extends BaseMarketplaceBrowserService {
   protected readonly marketplace: MarketplaceType = MARKETPLACE;
   protected readonly baseUrl = MERCARI_ORIGIN;
 
-  userAgentFor(userId: string): string {
-    return this.fingerprintFor(userId).userAgent;
+  protected override useRemoteBrowser(): boolean {
+    return useBrowserbaseForCloudflare();
+  }
+
+  /**
+   * The User-Agent plain HTTP must send. cf_clearance is bound to IP + User-Agent, so this is the
+   * UA of the browser that last earned the clearance (a Browserbase browser picks its own), and
+   * our stable per-user fingerprint UA until a browser has run.
+   */
+  async userAgentFor(userId: string): Promise<string> {
+    const connection = await this.db.marketplaceConnection.findUnique({
+      where: { userId_marketplace: { userId, marketplace: MARKETPLACE } },
+      select: { metadata: true },
+    });
+    const stored = parseMeta(connection?.metadata).serverUserAgent;
+    return typeof stored === "string" && stored ? stored : this.fingerprintFor(userId).userAgent;
+  }
+
+  private async saveUserAgent(userId: string, userAgent: string): Promise<void> {
+    const connection = await this.db.marketplaceConnection.findUnique({
+      where: { userId_marketplace: { userId, marketplace: MARKETPLACE } },
+      select: { metadata: true },
+    });
+    if (!connection) return;
+    const meta = parseMeta(connection.metadata);
+    if (meta.serverUserAgent === userAgent) return;
+    await this.db.marketplaceConnection.update({
+      where: { userId_marketplace: { userId, marketplace: MARKETPLACE } },
+      data: { metadata: { ...meta, serverUserAgent: userAgent } as any },
+    });
   }
 
   protected override loadCookies(connection: MarketplaceConnection | null): string | null {
@@ -127,6 +159,8 @@ class MercariCloudflareBrowser extends BaseMarketplaceBrowserService {
 
       await page.goto(`${MERCARI_ORIGIN}/`, { waitUntil: "domcontentloaded", timeout: 45_000 });
       await waitForCloudflare(page);
+      const ua = (await page.evaluate("navigator.userAgent").catch(() => null)) as string | null;
+      if (ua) await this.saveUserAgent(userId, ua);
 
       // The browser supplies User-Agent/Origin/Referer itself (they're forbidden fetch headers).
       const headers = mercariHeaders(session, { json: true });
@@ -222,7 +256,7 @@ export class MercariServerService {
     this.browser = new MercariCloudflareBrowser(db);
   }
 
-  /** On only when Bright Data + Redis are configured AND MERCARI_SERVER_PUBLISH=true. */
+  /** On only when a residential proxy + Redis are configured AND MERCARI_SERVER_PUBLISH=true. */
   static isEnabled(): boolean {
     return isServerAutomationEnabled(MARKETPLACE);
   }
@@ -322,7 +356,7 @@ export class MercariServerService {
 
     const res = await proxiedFetch(this.ctx(userId), MERCARI_API, {
       method: "POST",
-      headers: mercariHeaders(session, { json: false, userAgent: this.browser.userAgentFor(userId) }),
+      headers: mercariHeaders(session, { json: false, userAgent: await this.browser.userAgentFor(userId) }),
       body: form,
       direct,
     });
@@ -359,7 +393,7 @@ export class MercariServerService {
       const cookie = await this.clearanceCookieHeader(userId);
       const headers = mercariHeaders(session, {
         json: request.method === "POST",
-        userAgent: this.browser.userAgentFor(userId),
+        userAgent: await this.browser.userAgentFor(userId),
       });
       if (cookie) headers.Cookie = cookie;
 

@@ -23,7 +23,7 @@ import { MercariServerService } from "../marketplace/mercari-server.service";
 
 const kb = (n: number) => Math.round(n / 1024);
 
-// ── 1. Is Bright Data wired up, and is each user's IP sticky? ────────────────────────────
+// ── 1. Is the residential proxy wired up, and is each user's IP sticky? ────────────────────────────
 
 export interface ProxyCheckResult {
   configured: boolean;
@@ -39,8 +39,9 @@ export interface ProxyCheckResult {
 async function exitIp(userId: string): Promise<{ ip: string | null; country: string | null }> {
   const agent = getProxyAgent({ userId, marketplace: "MERCARI" });
   if (!agent) throw new Error("proxy not configured");
-  // Bright Data's own echo endpoint reports the exit IP and its geo.
-  const res = await undiciFetch("https://geo.brdtest.com/mygeo.json", {
+  // Neutral IP/geo echo: reports the exit IP and its country.
+  const url = "https://ipinfo.io/json";
+  const res = await undiciFetch(url, {
     dispatcher: agent,
     signal: AbortSignal.timeout(30_000),
   });
@@ -172,7 +173,7 @@ export async function mercariUploadTest(
   const attempts: UploadAttempt[] = [];
   for (const mode of modes) {
     if (mode === "proxied" && !isResidentialProxyConfigured()) {
-      attempts.push({ mode, ok: false, ms: 0, error: "Bright Data not configured — skipped" });
+      attempts.push({ mode, ok: false, ms: 0, error: "Residential proxy not configured — skipped" });
       continue;
     }
     const before = await usageBytes(db, userId);
@@ -241,7 +242,7 @@ export async function mercariCloudflareTest(
       proxyKb: kb((await usageBytes(db, userId)) - before),
       error: (err as Error).message,
       verdict:
-        "Blocked. If the error is a Cloudflare challenge, the next lever is Bright Data's Scraping Browser (solves challenges) for createListing only.",
+        "Blocked. If the error is a Cloudflare challenge, check that BROWSERBASE_API_KEY is set so the Cloudflare fallback runs in Browserbase (it solves challenges).",
     };
   }
 }

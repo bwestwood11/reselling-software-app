@@ -4,7 +4,7 @@ import { Suspense, useState, useEffect } from "react";
 import Image from "next/image";
 import { useSearchParams, usePathname, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { marketplacesApi } from "@/lib/api";
+import { ApiError, marketplacesApi } from "@/lib/api";
 import {
   CheckCircle2,
   Zap,
@@ -667,19 +667,78 @@ function MercariConnectModal({
   onConnected: () => void;
 }) {
   const qc = useQueryClient();
+  const { data: config, isLoading: configLoading } = useQuery({
+    queryKey: ["mercari-login-config"],
+    queryFn: marketplacesApi.getMercariLoginConfig,
+    staleTime: 60_000,
+  });
+  const loginEnabled = config?.data?.enabled ?? false;
+
+  const [mode, setMode] = useState<"credentials" | "code" | "extension" | null>(null);
+  const step = mode ?? (configLoading ? null : loginEnabled ? "credentials" : "extension");
+
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [destination, setDestination] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
 
-  async function verifyConnection() {
+  function done() {
+    qc.invalidateQueries({ queryKey: ["marketplace-connections"] });
+    onConnected();
+  }
+
+  function close() {
+    if (step === "code") void marketplacesApi.cancelMercariLogin().catch(() => {});
+    onClose();
+  }
+
+  async function submitCredentials(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await marketplacesApi.startMercariLogin(email.trim(), password);
+      setPassword("");
+      if (res.data.status === "connected") return done();
+      setDestination(res.data.destination);
+      setMode("code");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't log in to Mercari");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitCode(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await marketplacesApi.submitMercariLoginCode(code);
+      if (res.data.status === "connected") return done();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "That code didn't work";
+      setError(message);
+      // The login expired or was abandoned — back to the start.
+      if (err instanceof ApiError && err.status === 409) {
+        setMode("credentials");
+        setCode("");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verifyExtensionConnection() {
     setChecking(true);
     try {
       const res = await marketplacesApi.listConnections();
       const connections: any[] = res.data ?? [];
-      if (connections.some((c: any) => c.marketplace === "MERCARI")) {
-        qc.invalidateQueries({ queryKey: ["marketplace-connections"] });
-        onConnected();
-      } else {
-        toast.error("Mercari not connected yet — complete the login in the extension popup.");
-      }
+      if (connections.some((c: any) => c.marketplace === "MERCARI")) done();
+      else toast.error("Mercari not connected yet — complete the login in the extension popup.");
     } catch {
       toast.error("Could not verify connection. Check your network and try again.");
     } finally {
@@ -687,9 +746,14 @@ function MercariConnectModal({
     }
   }
 
+  const inputClass =
+    "w-full rounded-xl border border-zinc-200 px-3 py-2.5 text-sm text-zinc-900 outline-none transition focus:border-orange-400 focus:ring-2 focus:ring-orange-100 disabled:bg-zinc-50";
+  const primaryClass =
+    "flex w-full items-center justify-center gap-2 rounded-xl bg-orange-500 py-2.5 text-sm font-semibold text-white transition hover:bg-orange-600 disabled:opacity-60";
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
+      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={busy ? undefined : close} />
 
       <div className="relative w-full max-w-sm rounded-2xl bg-white shadow-2xl">
         {/* Header */}
@@ -699,67 +763,190 @@ function MercariConnectModal({
           </div>
           <div className="flex-1">
             <p className="text-sm font-semibold text-zinc-900">Connect Mercari</p>
-            <p className="text-xs text-zinc-500">Via the Omventa Chrome Extension</p>
+            <p className="text-xs text-zinc-500">
+              {step === "extension" ? "Via the Omventa Chrome Extension" : "Log in with your Mercari account"}
+            </p>
           </div>
           <button
-            onClick={onClose}
-            className="grid h-7 w-7 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600"
+            onClick={close}
+            disabled={busy}
+            className="grid h-7 w-7 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600 disabled:opacity-40"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="space-y-4 px-6 pb-6 pt-5">
-          {/* Why the extension */}
-          <div className="flex items-start gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2.5">
-            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-600" />
-            <p className="text-xs text-sky-800">
-              Mercari has no public API. The extension logs in through Mercari&apos;s real website
-              — the same way you&apos;d do it manually — so there are no bot-detection issues.
-            </p>
-          </div>
+          {step === null && (
+            <div className="flex justify-center py-6">
+              <Loader2 className="h-5 w-5 animate-spin text-zinc-400" />
+            </div>
+          )}
 
-          {/* Step-by-step guide */}
-          <div>
-            <p className="mb-2.5 text-xs font-semibold text-zinc-700">How to connect</p>
-            <ol className="space-y-2">
-              {EXTENSION_STEPS.map((step, i) => (
-                <li key={i} className="flex items-start gap-2.5">
-                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-orange-100 text-[11px] font-bold text-orange-600">
-                    {i + 1}
-                  </span>
-                  <span className="text-xs leading-relaxed text-zinc-600">
-                    {i === 0 ? (
-                      <a
-                        href={EXTENSION_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="font-medium text-orange-600 underline hover:text-orange-700"
-                      >
-                        {step}
-                      </a>
-                    ) : (
-                      step
-                    )}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          </div>
+          {error && (
+            <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
+              <p className="text-xs text-red-800">{error}</p>
+            </div>
+          )}
 
-          {/* Verify button */}
-          <button
-            onClick={verifyConnection}
-            disabled={checking}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50 py-2.5 text-xs font-medium text-zinc-700 transition-all hover:bg-zinc-100 disabled:opacity-50"
-          >
-            {checking ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <CheckCircle2 className="h-3.5 w-3.5 text-green-600" />
-            )}
-            {checking ? "Checking…" : "I've connected — verify"}
-          </button>
+          {step === "credentials" && (
+            <form onSubmit={submitCredentials} className="space-y-3">
+              <div className="space-y-1.5">
+                <label htmlFor="mercari-email" className="text-xs font-medium text-zinc-700">
+                  Mercari email
+                </label>
+                <input
+                  id="mercari-email"
+                  type="email"
+                  autoComplete="username"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  disabled={busy}
+                  className={inputClass}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label htmlFor="mercari-password" className="text-xs font-medium text-zinc-700">
+                  Mercari password
+                </label>
+                <input
+                  id="mercari-password"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  disabled={busy}
+                  className={inputClass}
+                />
+              </div>
+              <button type="submit" disabled={busy || !email || !password} className={primaryClass}>
+                {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+                {busy ? "Logging in to Mercari…" : "Connect Mercari"}
+              </button>
+              <p className="text-center text-[11px] leading-relaxed text-zinc-500">
+                {busy
+                  ? "This can take up to a minute."
+                  : "Your password is used once to log in and is never stored. Mercari may text or email you a code."}
+              </p>
+            </form>
+          )}
+
+          {step === "code" && (
+            <form onSubmit={submitCode} className="space-y-3">
+              <p className="text-sm text-zinc-700">
+                Mercari sent a verification code{destination ? ` to ${destination}` : ""}. Enter it below.
+              </p>
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                autoFocus
+                required
+                maxLength={10}
+                placeholder="123456"
+                value={code}
+                onChange={(e) => setCode(e.target.value.replace(/[^\d\s]/g, ""))}
+                disabled={busy}
+                className={`${inputClass} text-center text-lg tracking-[0.4em]`}
+              />
+              <button type="submit" disabled={busy || code.replace(/\s/g, "").length < 4} className={primaryClass}>
+                {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+                {busy ? "Verifying…" : "Verify and connect"}
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  void marketplacesApi.cancelMercariLogin().catch(() => {});
+                  setMode("credentials");
+                  setCode("");
+                  setError(null);
+                }}
+                className="w-full text-center text-xs text-zinc-500 hover:text-zinc-700 disabled:opacity-50"
+              >
+                Start over
+              </button>
+            </form>
+          )}
+
+          {step === "extension" && (
+            <>
+              {!loginEnabled && (
+                <div className="flex items-start gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2.5">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-600" />
+                  <p className="text-xs text-sky-800">
+                    Mercari has no public API. The extension logs in through Mercari&apos;s real website — the
+                    same way you&apos;d do it manually.
+                  </p>
+                </div>
+              )}
+              <div>
+                <p className="mb-2.5 text-xs font-semibold text-zinc-700">How to connect</p>
+                <ol className="space-y-2">
+                  {EXTENSION_STEPS.map((s, i) => (
+                    <li key={i} className="flex items-start gap-2.5">
+                      <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-orange-100 text-[11px] font-bold text-orange-600">
+                        {i + 1}
+                      </span>
+                      <span className="text-xs leading-relaxed text-zinc-600">
+                        {i === 0 ? (
+                          <a
+                            href={EXTENSION_URL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-medium text-orange-600 underline hover:text-orange-700"
+                          >
+                            {s}
+                          </a>
+                        ) : (
+                          s
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+              <button
+                onClick={verifyExtensionConnection}
+                disabled={checking}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50 py-2.5 text-xs font-medium text-zinc-700 transition-all hover:bg-zinc-100 disabled:opacity-50"
+              >
+                {checking ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-green-600" />
+                )}
+                {checking ? "Checking…" : "I've connected — verify"}
+              </button>
+            </>
+          )}
+
+          {/* Switch between the two ways of connecting */}
+          {loginEnabled && step === "credentials" && !busy && (
+            <button
+              type="button"
+              onClick={() => {
+                setMode("extension");
+                setError(null);
+              }}
+              className="flex w-full items-center justify-center gap-1.5 text-xs text-zinc-500 hover:text-zinc-700"
+            >
+              <Chrome className="h-3.5 w-3.5" />
+              Prefer the Chrome extension?
+            </button>
+          )}
+          {loginEnabled && step === "extension" && (
+            <button
+              type="button"
+              onClick={() => setMode("credentials")}
+              className="w-full text-center text-xs text-zinc-500 hover:text-zinc-700"
+            >
+              Log in with email and password instead
+            </button>
+          )}
         </div>
       </div>
     </div>

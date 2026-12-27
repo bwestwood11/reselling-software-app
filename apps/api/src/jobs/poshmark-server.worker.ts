@@ -12,7 +12,7 @@
 // per user per month (PROXY_CROSSPOST_MONTHLY_LIMIT). Delists are exempt — after a sale they must
 // always go through.
 //
-// Enabled only when Bright Data + POSHMARK_SERVER_AUTOMATION=true + REDIS_URL are all set.
+// Enabled only when a residential proxy + POSHMARK_SERVER_AUTOMATION=true + REDIS_URL are all set.
 
 import { Queue, UnrecoverableError, Worker, type Job } from "bullmq";
 import { prisma } from "@repo/db";
@@ -176,7 +176,7 @@ let worker: Worker<ServerJobData> | null = null;
 export function startPoshmarkServerWorker(): void {
   if (!PoshmarkServerService.isEnabled()) {
     console.log(
-      "[poshmark-server] disabled (needs BRIGHTDATA_* env vars, POSHMARK_SERVER_AUTOMATION=true and REDIS_URL)"
+      "[poshmark-server] disabled (needs IPROYAL_* env vars, POSHMARK_SERVER_AUTOMATION=true and REDIS_URL)"
     );
     return;
   }

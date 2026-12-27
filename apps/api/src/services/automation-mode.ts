@@ -1,5 +1,5 @@
 // Who does the marketplace work for Mercari and Poshmark: our server (over the user's sticky
-// Bright Data residential IP) or the user's Chrome extension.
+// residential IP) or the user's Chrome extension.
 //
 // SERVER is the default whenever server automation is switched on for that marketplace. The
 // user can opt back into the EXTENSION per marketplace (Settings → Marketplaces), e.g. to keep
@@ -34,7 +34,7 @@ export function isAutomationMarketplace(m: MarketplaceType): m is ExtensionMarke
 }
 
 /**
- * Whether the server can do this marketplace's work at all: Bright Data configured, the
+ * Whether the server can do this marketplace's work at all: residential proxy configured, the
  * per-marketplace switch on, and Redis for the job queue.
  */
 export function isServerAutomationEnabled(marketplace: MarketplaceType): boolean {

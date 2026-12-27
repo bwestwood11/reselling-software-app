@@ -55,3 +55,4 @@ mercari-graphql-capture*.json
 # Local live marketplace checks (session data - never commit)
 .omventa-live-chrome-profile/
 *.local.json
+.extension-local/

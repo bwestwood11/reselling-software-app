@@ -91,7 +91,7 @@ export async function proxiedFetch(
   // Local testing: no proxy, but meter the bytes as if it were one, so cost estimates still work.
   const localDirect = !options.direct && !dispatcher && isLocalDirectMode();
   if (!options.direct && !dispatcher && !localDirect) {
-    throw new Error("Residential proxy is not configured (set BRIGHTDATA_* env vars)");
+    throw new Error("Residential proxy is not configured (set IPROYAL_* env vars)");
   }
 
   const headers = options.headers ?? {};

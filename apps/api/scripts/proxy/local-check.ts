@@ -1,4 +1,4 @@
-// Local end-to-end checks for server-side sold detection + delisting — no Bright Data, no Redis,
+// Local end-to-end checks for server-side sold detection + delisting — no proxy, no Redis,
 // no real marketplace accounts needed for `flow`.
 //
 //   pnpm --filter @repo/api proxy:local flow
@@ -10,7 +10,7 @@
 //   pnpm --filter @repo/api proxy:local poshmark-live
 //     Opens a browser; you log in to Poshmark. Your cookies are then used (in memory + a throwaway
 //     DB user, deleted at the end) to call Poshmark exactly as the server would — from THIS
-//     machine's IP (PROXY_LOCAL_DIRECT) instead of Bright Data. READ-ONLY: session check, the
+//     machine's IP (PROXY_LOCAL_DIRECT) instead of the proxy. READ-ONLY: session check, the
 //     sold feed, and one post read. Nothing is posted, changed or delisted.
 //
 //   pnpm --filter @repo/api proxy:local live

@@ -502,7 +502,7 @@ model AccountabilityCheckin {
 
 // ─── Residential proxy metering ───────────────────────────────────────────────
 // One row per (user, marketplace, calendar month UTC). Bytes are what we pay the proxy provider
-// (Bright Data bills request + response bytes), measured by services/proxy/. `crossPosts` backs
+// (the proxy bills request + response bytes), measured by services/proxy/. `crossPosts` backs
 // the monthly fair-use cap on server-side publishes (PROXY_CROSSPOST_MONTHLY_LIMIT).
 model ProxyUsage {
   id          String          @id @default(cuid())

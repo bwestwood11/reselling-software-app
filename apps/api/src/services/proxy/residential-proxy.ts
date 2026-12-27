@@ -1,26 +1,26 @@
-// Residential proxy configuration (Bright Data).
+// Residential proxy configuration (IPRoyal).
 //
 // Every server-side request to a marketplace that blocks datacenter IPs (Mercari, Poshmark) goes
-// out through a US residential IP. Each (user, marketplace) pair gets its OWN sticky Bright Data
-// session, so a user's account is always seen from the same IP rather than a new one per request —
-// IP churn on a logged-in account is one of the fastest ways to get it flagged.
+// out through a US residential IP. Each (user, marketplace) pair gets its OWN sticky session, so a
+// user's account is always seen from the same IP rather than a new one per request — IP churn on a
+// logged-in account is one of the fastest ways to get it flagged. The same session also feeds the
+// Browserbase remote browser (services/browser/browserbase.ts), so a user's logins, Cloudflare
+// clearances and plain HTTP calls all leave from one IP.
 //
-// Env (all optional — with none set, server-side proxying is simply off and nothing changes):
-//   BRIGHTDATA_CUSTOMER_ID   e.g. hl_1a2b3c4d          (Bright Data → Proxies → zone → Access details)
-//   BRIGHTDATA_ZONE          e.g. residential_omventa
-//   BRIGHTDATA_PASSWORD      the zone password
-//   BRIGHTDATA_HOST          default brd.superproxy.io
-//   BRIGHTDATA_PORT          default 33335
-//   BRIGHTDATA_COUNTRY       default us
-//   BRIGHTDATA_CA_CERT       optional PEM (inline or a file path) — Bright Data's CA, needed only if
-//                            your zone runs in SSL-interception mode (accounts without full KYC)
-//   BRIGHTDATA_IGNORE_TLS_ERRORS=true  same situation, for Playwright (Chromium can't take a custom CA)
+// IPRoyal residential (sticky sessions up to 7 days). All optional — with none set, server-side
+// proxying is simply off and nothing changes:
+//   IPROYAL_USERNAME         from the IPRoyal dashboard (Residential → proxy access)
+//   IPROYAL_PASSWORD         the plain password — targeting/session options are appended for you
+//   IPROYAL_HOST             default geo.iproyal.com
+//   IPROYAL_PORT             default 12321
+//   IPROYAL_COUNTRY          default us
+//   IPROYAL_STATE            optional US state name, e.g. california
+//   IPROYAL_SESSION_LIFETIME default 7d (max 7d; one unit only, e.g. 24h, 3d)
 //
 // Legacy per-marketplace vars (MERCARI_PROXY_SERVER/USERNAME/PASSWORD) are still honoured as a
 // fallback so an existing deployment keeps working — but they share one IP across all users.
 
 import { createHash } from "crypto";
-import { existsSync, readFileSync } from "fs";
 import { ProxyAgent } from "undici";
 import type { MarketplaceType } from "@repo/db";
 
@@ -30,63 +30,84 @@ export interface PlaywrightProxyConfig {
   password?: string;
 }
 
-interface BrightDataConfig {
-  customerId: string;
-  zone: string;
-  password: string;
+interface ProxyProvider {
   host: string;
   port: number;
   country: string;
+  /** Username + password for one sticky session (or a rotating IP when sessionKey is null). */
+  credentials(sessionKey: string | null): { username: string; password: string };
+  /** Log-safe summary — never includes a password. */
+  describe(): string;
 }
 
-function brightDataConfig(): BrightDataConfig | null {
-  const customerId = process.env.BRIGHTDATA_CUSTOMER_ID?.trim();
-  const zone = process.env.BRIGHTDATA_ZONE?.trim();
-  const password = process.env.BRIGHTDATA_PASSWORD?.trim();
-  if (!customerId || !zone || !password) return null;
+function iproyalProvider(): ProxyProvider | null {
+  const username = process.env.IPROYAL_USERNAME?.trim();
+  const password = process.env.IPROYAL_PASSWORD?.trim();
+  if (!username || !password) return null;
+  const host = process.env.IPROYAL_HOST?.trim() || "geo.iproyal.com";
+  const port = Number(process.env.IPROYAL_PORT ?? 12321);
+  const country = (process.env.IPROYAL_COUNTRY ?? "us").trim().toLowerCase();
+  const state = process.env.IPROYAL_STATE?.trim().toLowerCase().replace(/\s+/g, "") || null;
+  const lifetime = process.env.IPROYAL_SESSION_LIFETIME?.trim() || "7d";
   return {
-    // Accept the id with or without Bright Data's "brd-customer-" prefix.
-    customerId: customerId.replace(/^brd-customer-/, ""),
-    zone,
-    password,
-    host: process.env.BRIGHTDATA_HOST?.trim() || "brd.superproxy.io",
-    port: Number(process.env.BRIGHTDATA_PORT ?? 33335),
-    country: (process.env.BRIGHTDATA_COUNTRY ?? "us").trim().toLowerCase(),
+    host,
+    port,
+    country,
+    // IPRoyal takes its options in the PASSWORD: password_country-us_session-XXXXXXXX_lifetime-7d.
+    // The session id must be exactly 8 alphanumeric characters.
+    credentials(sessionKey) {
+      let pw = password;
+      if (country) pw += `_country-${country}`;
+      if (state && country === "us") pw += `_state-${state}`;
+      if (sessionKey) pw += `_session-${base62(sessionKey, 8)}_lifetime-${lifetime}`;
+      return { username, password: pw };
+    },
+    describe: () =>
+      `IPRoyal ${host}:${port} country=${country || "any"}${state ? ` state=${state}` : ""} lifetime=${lifetime}`,
   };
+}
+
+function activeProvider(): ProxyProvider | null {
+  return iproyalProvider();
+}
+
+/** Hex digest → fixed-length [0-9A-Za-z] string (IPRoyal session ids are exactly 8 chars). */
+function base62(hex: string, length: number): string {
+  const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+  let n = BigInt(`0x${hex}`);
+  let out = "";
+  for (let i = 0; i < length; i++) {
+    out += alphabet[Number(n % 62n)];
+    n /= 62n;
+  }
+  return out;
 }
 
 /**
  * LOCAL TESTING ONLY: PROXY_LOCAL_DIRECT=true sends "proxied" traffic straight from this machine
  * (a home connection is itself a residential IP), so the server-side marketplace flows can be
- * exercised before Bright Data is bought. Ignored when NODE_ENV=production, so it can never send
+ * exercised before a proxy is bought. Ignored when NODE_ENV=production, so it can never send
  * marketplace traffic from a datacenter IP.
  */
 export function isLocalDirectMode(): boolean {
   return process.env.PROXY_LOCAL_DIRECT === "true" && process.env.NODE_ENV !== "production";
 }
 
-/** True when Bright Data credentials are configured (or local-direct testing is on). */
+/** True when a residential proxy is configured (or local-direct testing is on). */
 export function isResidentialProxyConfigured(): boolean {
-  return brightDataConfig() !== null || isLocalDirectMode();
+  return activeProvider() !== null || isLocalDirectMode();
 }
 
 /**
- * Stable Bright Data session id for one user on one marketplace. Bright Data keeps the same exit
- * IP for a session id for as long as that peer stays online; `rotation` lets us deliberately move
- * a user to a fresh IP (e.g. after the current one gets challenged) without changing the scheme.
+ * Stable session key for one user on one marketplace. The provider keeps the same exit IP for a
+ * session for as long as it can; `rotation` lets us deliberately move a user to a fresh IP (e.g.
+ * after the current one gets challenged) without changing the scheme.
  */
 export function proxySessionId(userId: string, marketplace: MarketplaceType, rotation = 0): string {
   return createHash("sha256")
     .update(`${userId}:${marketplace}:${rotation}`)
     .digest("hex")
     .slice(0, 20);
-}
-
-function brightDataUsername(cfg: BrightDataConfig, sessionId: string | null): string {
-  let user = `brd-customer-${cfg.customerId}-zone-${cfg.zone}`;
-  if (cfg.country) user += `-country-${cfg.country}`;
-  if (sessionId) user += `-session-${sessionId}`;
-  return user;
 }
 
 export interface ProxyTarget {
@@ -97,16 +118,12 @@ export interface ProxyTarget {
 
 /** Proxy settings for a Playwright browser context, or undefined when no proxy is configured. */
 export function getPlaywrightProxy(target: ProxyTarget): PlaywrightProxyConfig | undefined {
-  const cfg = brightDataConfig();
-  if (cfg) {
-    return {
-      server: `http://${cfg.host}:${cfg.port}`,
-      username: brightDataUsername(
-        cfg,
-        proxySessionId(target.userId, target.marketplace, target.rotation)
-      ),
-      password: cfg.password,
-    };
+  const provider = activeProvider();
+  if (provider) {
+    const creds = provider.credentials(
+      proxySessionId(target.userId, target.marketplace, target.rotation)
+    );
+    return { server: `http://${provider.host}:${provider.port}`, ...creds };
   }
 
   const server = process.env[`${target.marketplace}_PROXY_SERVER`];
@@ -118,28 +135,6 @@ export function getPlaywrightProxy(target: ProxyTarget): PlaywrightProxyConfig |
   };
 }
 
-/** Whether Playwright should ignore TLS errors (only for SSL-interception proxy zones). */
-export function proxyIgnoresTlsErrors(): boolean {
-  return process.env.BRIGHTDATA_IGNORE_TLS_ERRORS === "true";
-}
-
-let cachedCa: string | null | undefined;
-function brightDataCa(): string | undefined {
-  if (cachedCa !== undefined) return cachedCa ?? undefined;
-  const raw = process.env.BRIGHTDATA_CA_CERT?.trim();
-  if (!raw) {
-    cachedCa = null;
-  } else if (raw.includes("BEGIN CERTIFICATE")) {
-    cachedCa = raw.replace(/\\n/g, "\n");
-  } else if (existsSync(raw)) {
-    cachedCa = readFileSync(raw, "utf8");
-  } else {
-    console.warn(`[proxy] BRIGHTDATA_CA_CERT is set but is neither a PEM nor a readable file`);
-    cachedCa = null;
-  }
-  return cachedCa ?? undefined;
-}
-
 // One ProxyAgent per sticky session — reusing it keeps the CONNECT tunnel (and so the exit IP)
 // warm across a job's several requests. Bounded so a long-running process doesn't grow forever.
 const agents = new Map<string, ProxyAgent>();
@@ -147,14 +142,15 @@ const MAX_AGENTS = 500;
 
 /**
  * An undici dispatcher that tunnels through this user's sticky residential IP, or null when no
- * Bright Data credentials are configured. Use with undici's OWN fetch (see proxy-fetch.ts).
+ * proxy is configured. Use with undici's OWN fetch (see proxy-fetch.ts).
  */
 export function getProxyAgent(target: ProxyTarget): ProxyAgent | null {
-  const cfg = brightDataConfig();
-  if (!cfg) return null;
+  const provider = activeProvider();
+  if (!provider) return null;
 
   const sessionId = proxySessionId(target.userId, target.marketplace, target.rotation);
-  const existing = agents.get(sessionId);
+  const key = sessionId;
+  const existing = agents.get(key);
   if (existing) return existing;
 
   if (agents.size >= MAX_AGENTS) {
@@ -165,20 +161,20 @@ export function getProxyAgent(target: ProxyTarget): ProxyAgent | null {
     }
   }
 
-  const creds = `${brightDataUsername(cfg, sessionId)}:${cfg.password}`;
-  const ca = brightDataCa();
+  const { username, password } = provider.credentials(sessionId);
   const agent = new ProxyAgent({
-    uri: `http://${cfg.host}:${cfg.port}`,
-    token: `Basic ${Buffer.from(creds).toString("base64")}`,
-    ...(ca ? { requestTls: { ca } } : {}),
+    uri: `http://${provider.host}:${provider.port}`,
+    token: `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`,
   });
-  agents.set(sessionId, agent);
+  agents.set(key, agent);
   return agent;
 }
 
 /** Human-readable summary for logs and test scripts — never includes the password. */
 export function describeProxyConfig(): string {
-  const cfg = brightDataConfig();
-  if (!cfg) return "Bright Data not configured (BRIGHTDATA_CUSTOMER_ID/ZONE/PASSWORD unset)";
-  return `Bright Data ${cfg.host}:${cfg.port} zone=${cfg.zone} country=${cfg.country || "any"}`;
+  const provider = activeProvider();
+  if (!provider) {
+    return "Residential proxy not configured (set IPROYAL_USERNAME/IPROYAL_PASSWORD)";
+  }
+  return provider.describe();
 }

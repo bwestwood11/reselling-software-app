@@ -1,4 +1,4 @@
-# Residential proxy rollout (Bright Data)
+# Residential proxy rollout (IPRoyal + Browserbase)
 
 Goal: run Mercari and Poshmark entirely from the server (posting, delisting after a sale, and the
 hourly sold check) so no extension is needed, for about **$2–5 per user per month** in proxy
@@ -9,7 +9,7 @@ you set the env vars, so you can merge this before buying anything.
 
 | Piece | File |
 |---|---|
-| Bright Data config, one fixed IP per user per marketplace | `src/services/proxy/residential-proxy.ts` |
+| IPRoyal proxy config, one fixed IP per user per marketplace | `src/services/proxy/residential-proxy.ts` |
 | Metered HTTP through that IP | `src/services/proxy/proxy-fetch.ts` |
 | Per-user byte metering + 1,000 cross-posts/month cap | `src/services/proxy/proxy-usage.service.ts` (`ProxyUsage` table) |
 | Photo compression (≤1200px JPEG, ~100–150 KB) | `src/services/images/marketplace-image.ts` |
@@ -20,17 +20,21 @@ you set the env vars, so you can merge this before buying anything.
 | Hourly Mercari/Poshmark sold check from the server (sold feeds, not per-item pages) | `src/services/server-status-sweep.service.ts` (cron in `src/jobs/sync.job.ts`) |
 | eBay sold check: GetMyeBaySelling, ~2 calls/hour per store | `src/services/ebay-status.service.ts` |
 | Browsers: same IP per user, images/fonts/trackers blocked, bytes metered | `src/services/playwright/base-marketplace-browser.service.ts` |
+| Browserbase remote browser (Mercari login + Cloudflare fallback), through the user's IPRoyal session | `src/services/playwright/browserbase.ts` |
 
 ## Step 0: before buying (done)
 - `pnpm --filter @repo/api proxy:test compression`: 4.8 MB synthetic photo → 117 KB.
   Real eBay-imported photos: about 450 KB → 230 KB.
 - Apply the DB migration: `pnpm db:migrate` (adds `ProxyUsage`).
 
-## Step 1: buy Bright Data, check the proxy
-1. Create a **Residential** zone. Complete KYC so the zone has full access; otherwise Bright Data
-   intercepts SSL and blocks some sites. Ask support whether mercari.com and poshmark.com are allowed.
-2. Put `BRIGHTDATA_CUSTOMER_ID / ZONE / PASSWORD` in `apps/api/.env` and in Railway.
-3. Run `pnpm --filter @repo/api proxy:test check`
+## Step 1: buy IPRoyal + Browserbase, check the proxy
+1. IPRoyal: buy **Residential** traffic (get written confirmation from support that the use case is
+   allowed first). Dashboard → Residential → copy the username and the plain password.
+2. Put `IPROYAL_USERNAME / IPROYAL_PASSWORD` in `apps/api/.env` and in Railway. Country `us`, a
+   sticky 8-character session per user and a 7-day lifetime are added automatically.
+3. Browserbase (Developer plan or higher — needed for external proxies): copy the API key into
+   `BROWSERBASE_API_KEY` (and optionally `BROWSERBASE_PROJECT_ID`).
+4. Run `pnpm --filter @repo/api proxy:test check`
    - `userA.sticky: true`: the same user keeps the same IP
    - `separateIpsPerUser: true`
    - `mercariHome.challenged`: shows whether Cloudflare challenges a plain request
@@ -53,8 +57,9 @@ curl -X POST https://<api-host>/api/internal/proxy-tests/mercari-cloudflare \
   -H "x-proxy-test-token: <token>" -H "content-type: application/json" -d '{"userId":"<id>"}'
 ```
 Run it twice. Ideal result: the second run shows `usedBrowser: false`, meaning the saved clearance
-cookie was reused and the cheap path works. If it errors with a Cloudflare challenge, the fallback
-is Bright Data's Scraping Browser for createListing only.
+cookie was reused and the cheap path works. With `BROWSERBASE_API_KEY` set, the browser step runs in
+Browserbase (it solves challenges) on the user's IPRoyal IP, and the browser's User-Agent is saved
+so plain HTTP can reuse the clearance.
 
 ## Step 4: turn it on for real
 `MERCARI_SERVER_PUBLISH=true` (needs `REDIS_URL`). Cross-list one item from your phone with the

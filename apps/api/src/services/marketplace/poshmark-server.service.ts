@@ -1,4 +1,4 @@
-// Server-side Poshmark over the user's sticky Bright Data residential IP — publish, delist and
+// Server-side Poshmark over the user's sticky residential IP — publish, delist and
 // sold detection without the Chrome extension.
 //
 // This is a port of the extension's Poshmark flow (extension/background.js), which calls the same
@@ -14,7 +14,7 @@
 // the next request, so the server's session stays as fresh as a browser's would. The captured
 // `sessionCookies` are never overwritten — the extension owns that field.
 //
-// Enabled only when Bright Data is configured AND POSHMARK_SERVER_AUTOMATION=true (see
+// Enabled only when a residential proxy is configured AND POSHMARK_SERVER_AUTOMATION=true (see
 // services/automation-mode.ts).
 
 import type { MarketplaceType, PrismaClient } from "@repo/db";

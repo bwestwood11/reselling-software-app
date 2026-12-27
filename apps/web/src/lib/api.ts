@@ -24,6 +24,10 @@ class ApiError extends Error {
   }
 }
 
+export type MercariLoginResult =
+  | { status: "connected"; accountName: string | null }
+  | { status: "code_required"; destination: string | null; expiresAt: string };
+
 async function request<T>(
   path: string,
   options?: RequestInit
@@ -158,6 +162,20 @@ export const marketplacesApi = {
       method: "POST",
       body: JSON.stringify({ accessToken, accountId, accountName }),
     }),
+  // Connect Mercari with email + password (server-side login, no extension)
+  getMercariLoginConfig: () =>
+    request<{ success: boolean; data: { enabled: boolean } }>("/api/marketplaces/mercari/login/config"),
+  startMercariLogin: (email: string, password: string) =>
+    request<{ success: boolean; data: MercariLoginResult }>("/api/marketplaces/mercari/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+  submitMercariLoginCode: (code: string) =>
+    request<{ success: boolean; data: MercariLoginResult }>("/api/marketplaces/mercari/login/code", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+  cancelMercariLogin: () => request<any>("/api/marketplaces/mercari/login", { method: "DELETE" }),
   getMercariAddresses: () => request<any>("/api/marketplaces/mercari/addresses"),
   // Returns { jobId } when dispatching to the extension, or { data: addresses[] } when called
   // from mobile (body contains addresses). Web always gets a jobId back.

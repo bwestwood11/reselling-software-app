@@ -2,8 +2,9 @@ import type { BrowserContext, Page } from "playwright";
 import type { MarketplaceConnection, MarketplaceType, PrismaClient } from "@repo/db";
 import { browserManager } from "./browser-manager";
 import { applyStealth, pickFingerprint } from "./stealth";
-import { getPlaywrightProxy, proxyIgnoresTlsErrors } from "../proxy/residential-proxy";
+import { getPlaywrightProxy } from "../proxy/residential-proxy";
 import { recordProxyUsage } from "../proxy/proxy-usage.service";
+import { openBrowserbaseSession, type BrowserbaseSession } from "./browserbase";
 
 /** Resource types never needed for an automated flow — skipping them saves proxy bandwidth. */
 const BLOCKED_RESOURCE_TYPES = new Set(["image", "media", "font"]);
@@ -120,30 +121,46 @@ export abstract class BaseMarketplaceBrowserService {
       where: { userId_marketplace: { userId, marketplace: this.marketplace } },
     });
 
-    const browser = await browserManager.getBrowser();
-    const fingerprint = this.fingerprintFor(userId);
     // Same user + marketplace → same sticky residential IP on every run (see residential-proxy.ts).
     const proxy = getPlaywrightProxy({ userId, marketplace: this.marketplace });
 
-    const context = await browser.newContext({
-      userAgent: fingerprint.userAgent,
-      viewport: fingerprint.viewport,
-      locale: fingerprint.locale,
-      timezoneId: fingerprint.timezoneId,
-      proxy,
-      ...(proxy && proxyIgnoresTlsErrors() ? { ignoreHTTPSErrors: true } : {}),
-    });
+    // Remote (Browserbase) sessions bring their own fingerprint and stealth, and take the proxy at
+    // session level; local contexts get our fingerprint, stealth scripts and per-context proxy.
+    let remote: BrowserbaseSession | null = null;
+    let context: BrowserContext;
+    if (this.useRemoteBrowser()) {
+      remote = await openBrowserbaseSession({
+        proxy,
+        timeoutSeconds: 300,
+        metadata: { purpose: `${this.marketplace.toLowerCase()}-server` },
+      });
+      context = remote.context;
+    } else {
+      const browser = await browserManager.getBrowser();
+      const fingerprint = this.fingerprintFor(userId);
+      context = await browser.newContext({
+        userAgent: fingerprint.userAgent,
+        viewport: fingerprint.viewport,
+        locale: fingerprint.locale,
+        timezoneId: fingerprint.timezoneId,
+        proxy,
+      });
+      await applyStealth(context, fingerprint);
+    }
 
-    await applyStealth(context, fingerprint);
+    // Bytes still flow through (and are billed by) the residential proxy in both modes.
     const meter = proxy ? await this.meterAndTrim(context) : null;
-    await this.restoreSession(context, connection);
 
     try {
-      const page = await context.newPage();
+      await this.restoreSession(context, connection);
+      const page = remote ? remote.page : await context.newPage();
       return await fn(page, context);
     } finally {
-      await this.persistSession(context, userId);
-      await context.close();
+      await this.persistSession(context, userId).catch((err) =>
+        console.warn(`[browser] saving ${this.marketplace} cookies failed:`, (err as Error).message)
+      );
+      if (remote) await remote.close();
+      else await context.close();
       if (meter) {
         await recordProxyUsage(this.db, userId, this.marketplace, {
           bytes: meter.bytes,
@@ -151,6 +168,14 @@ export abstract class BaseMarketplaceBrowserService {
         });
       }
     }
+  }
+
+  /**
+   * Run in a Browserbase remote browser instead of the local Chromium. Off by default; a subclass
+   * turns it on where Browserbase's challenge-solving is worth its per-session cost.
+   */
+  protected useRemoteBrowser(): boolean {
+    return false;
   }
 
   /** The stable browser fingerprint for this user — exposed so direct HTTP can match its UA. */

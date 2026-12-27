@@ -1,6 +1,6 @@
 // Residential proxy metering + the monthly fair-use cap on server-side cross-posts.
 //
-// Bright Data bills every byte in both directions, so we record what each user actually pushes
+// The proxy provider bills every byte in both directions, so we record what each user actually pushes
 // through it (ProxyUsage rows, one per user × marketplace × UTC month). That turns the cost model
 // in the pricing plan into real numbers, and backs the fair-use cap below.
 

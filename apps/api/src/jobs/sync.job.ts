@@ -77,7 +77,7 @@ export function startSyncJob() {
     }
   });
 
-  // Mercari/Poshmark sold detection from the server, over Bright Data (no-op unless server
+  // Mercari/Poshmark sold detection from the server, over the residential proxy (no-op unless server
   // automation is enabled). Ticks every 15 minutes because each user's interval is counted from
   // their own last sweep — the claim inside sweep() keeps it to once per
   // SOLD_CHECK_INTERVAL_MINUTES per user.

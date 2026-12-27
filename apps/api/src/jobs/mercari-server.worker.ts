@@ -15,7 +15,7 @@
 // per user per month (PROXY_CROSSPOST_MONTHLY_LIMIT, default 1,000). Over the cap the job is left
 // PENDING for the extension when it's online, otherwise failed with a clear message.
 //
-// Enabled only when Bright Data env vars + MERCARI_SERVER_PUBLISH=true + REDIS_URL are all set.
+// Enabled only when residential proxy env vars + MERCARI_SERVER_PUBLISH=true + REDIS_URL are all set.
 
 import { Queue, UnrecoverableError, Worker, type Job } from "bullmq";
 import { prisma } from "@repo/db";
@@ -215,7 +215,7 @@ let worker: Worker<ServerJobData> | null = null;
 export function startMercariServerWorker(): void {
   if (!MercariServerService.isEnabled()) {
     console.log(
-      "[mercari-server] disabled (needs BRIGHTDATA_* env vars and MERCARI_SERVER_PUBLISH=true)"
+      "[mercari-server] disabled (needs IPROYAL_* env vars and MERCARI_SERVER_PUBLISH=true)"
     );
     return;
   }

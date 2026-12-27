@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "crypto";
+import { saveMercariConnection } from "../services/marketplace/mercari-connection";
 import type { FastifyInstance } from "fastify";
 import { scheduleMercariServerJob } from "../jobs/mercari-server.worker";
 import { requireAuth, requireActiveSubscription } from "../middleware/auth";
@@ -460,43 +461,13 @@ export async function marketplacesRoutes(fastify: FastifyInstance) {
         return reply.status(400).send({ success: false, error: "accessToken is required" });
       }
 
-      const cookiesJson = Array.isArray(cookies) && cookies.length > 0
-        ? JSON.stringify(cookies)
-        : undefined;
-
-      // Fetch existing metadata to merge rather than overwrite
-      const existing = await fastify.prisma.marketplaceConnection.findUnique({
-        where: { userId_marketplace: { userId: request.user!.id, marketplace: "MERCARI" } },
-        select: { metadata: true },
-      });
-      const existingMeta = parseMeta(existing?.metadata);
-      const newMeta: Record<string, unknown> = { ...existingMeta };
-      if (csrfToken) newMeta.csrfToken = csrfToken;
-      if (Array.isArray(addresses)) newMeta.addresses = addresses;
-      const metadataToStore = Object.keys(newMeta).length > 0 ? newMeta : undefined;
-
-      await fastify.prisma.marketplaceConnection.upsert({
-        where: {
-          userId_marketplace: { userId: request.user!.id, marketplace: "MERCARI" },
-        },
-        update: {
-          accessToken,
-          ...(cookiesJson !== undefined ? { sessionCookies: cookiesJson } : {}),
-          ...(metadataToStore !== undefined ? { metadata: metadataToStore as any } : {}),
-          accountId: accountId ?? null,
-          accountName: accountName ?? null,
-          isActive: true,
-          expiresAt: null,
-        },
-        create: {
-          userId: request.user!.id,
-          marketplace: "MERCARI",
-          accessToken,
-          sessionCookies: cookiesJson ?? null,
-          metadata: (metadataToStore ?? undefined) as any,
-          accountId: accountId ?? null,
-          accountName: accountName ?? null,
-        },
+      await saveMercariConnection(fastify.prisma, request.user!.id, {
+        accessToken,
+        cookies: Array.isArray(cookies) ? cookies : undefined,
+        csrfToken: csrfToken ?? null,
+        accountId: accountId ?? null,
+        accountName: accountName ?? null,
+        addresses: Array.isArray(addresses) ? addresses : undefined,
       });
 
       return reply.send({ success: true, data: { connected: true, accountName: accountName ?? null } });

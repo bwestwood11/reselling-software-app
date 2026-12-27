@@ -27,8 +27,8 @@ async function main() {
   // startPlaywrightWorker();
   // Server-side Mercari publish fallback (only active when ZENROWS_API_KEY is set).
   startMercariZenRowsWorker();
-  // Server-side Mercari publish/delist over the residential proxy (Bright Data) — only active when
-  // BRIGHTDATA_* + MERCARI_SERVER_PUBLISH=true + REDIS_URL are set.
+  // Server-side Mercari publish/delist over the IPRoyal residential proxy — only active when
+  // IPROYAL_* + MERCARI_SERVER_PUBLISH=true + REDIS_URL are set.
   startMercariServerWorker();
   startPoshmarkServerWorker();
 }
