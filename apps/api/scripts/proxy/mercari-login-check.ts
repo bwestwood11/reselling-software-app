@@ -56,8 +56,9 @@ const LOGIN_HTML = `<!doctype html><html><head><title>Login to Your Account | Me
         '<button type="submit" id="verify" data-testid="VerifyPhoneMFAButton">Verify</button><p id="cerr"></p>';
       document.getElementById("f").appendChild(div);
       document.getElementById("verify").onclick = async () => {
-        const r2 = await fetch("/mock/code", { method: "POST", headers: { "content-type": "application/json" },
+        const r2 = await fetch("/v1/login", { method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify({ code: document.querySelector('input[name=code]').value }) });
+        if (r2.status === 403) return; // Mercari's bot check: no message on the page
         const d2 = await r2.json();
         if (d2.ok) location.href = "/"; else document.getElementById("cerr").textContent = "That code is incorrect.";
       };
@@ -65,8 +66,10 @@ const LOGIN_HTML = `<!doctype html><html><head><title>Login to Your Account | Me
   };
 </script></body></html>`;
 
-function startFakeMercari(): Promise<{ url: string; passwordsSeen: string[]; close: () => void }> {
+function startFakeMercari(): Promise<{ url: string; passwordsSeen: string[]; verifyCalls: () => number; close: () => void }> {
   const passwordsSeen: string[] = [];
+  let blockVerifies = 0; // how many upcoming verify calls get a 403 (bot check)
+  let verifyCalls = 0;
   const server = createServer((req, res) => {
     const authed = /(?:^|;\s*)msession=1/.test(req.headers.cookie ?? "");
     const json = (code: number, body: unknown, headers: Record<string, string> = {}) => {
@@ -91,9 +94,13 @@ function startFakeMercari(): Promise<{ url: string; passwordsSeen: string[]; clo
         if (password !== "right-password") return json(200, { result: "invalid" });
         if (email === "ok@test") return json(200, { result: "ok" }, { "set-cookie": "msession=1; Path=/" });
         if (email === "code@test") return json(200, { result: "code" });
+        if (email === "flaky@test") { blockVerifies = 1; return json(200, { result: "code" }); }
+        if (email === "walled@test") { blockVerifies = 99; return json(200, { result: "code" }); }
         return json(200, { result: "invalid" });
       }
-      if (url === "/mock/code") {
+      if (url === "/v1/login") {
+        verifyCalls++;
+        if (blockVerifies > 0) { blockVerifies--; return json(403, { error: "forbidden" }); }
         const { code } = JSON.parse(body || "{}");
         return code === "123456"
           ? json(200, { ok: true }, { "set-cookie": "msession=1; Path=/" })
@@ -108,7 +115,7 @@ function startFakeMercari(): Promise<{ url: string; passwordsSeen: string[]; clo
   return new Promise((resolve) =>
     server.listen(0, "127.0.0.1", () => {
       const { port } = server.address() as AddressInfo;
-      resolve({ url: `http://127.0.0.1:${port}`, passwordsSeen, close: () => server.close() });
+      resolve({ url: `http://127.0.0.1:${port}`, passwordsSeen, verifyCalls: () => verifyCalls, close: () => server.close() });
     })
   );
 }
@@ -200,9 +207,28 @@ async function main() {
     const r4 = await svc.start(user.id, "ok@test", "right-password");
     check("starting again replaces a half-finished login", r4.status === "connected" && pendingLoginCount() === 0);
 
+    section("Verify refused by Mercari's bot check");
+    await svc.start(user.id, "flaky@test", "right-password");
+    let calls = site.verifyCalls();
+    const r5 = await svc.submitCode(user.id, "123456");
+    check("403 on verify → retried with the same code → connected", r5.status === "connected", r5);
+    check("verify was clicked twice", site.verifyCalls() - calls === 2, site.verifyCalls() - calls);
+
+    await svc.start(user.id, "walled@test", "right-password");
+    calls = site.verifyCalls();
+    const walled = await svc.submitCode(user.id, "123456").catch((e: unknown) => e as InstanceType<typeof MercariLoginError>);
+    check("always 403 → gives up after 3 clicks", site.verifyCalls() - calls === 3, site.verifyCalls() - calls);
+    check("…reported as a block, not a wrong code", walled instanceof MercariLoginError && /blocked/i.test(walled.message), walled);
+    check("…login kept so the user can resubmit", pendingLoginCount() === 1);
+    svc.cancel(user.id);
+
     section("Blocked");
     const blocked = new MercariLoginService(prisma, { provider, loginUrl: `${site.url}/blocked/`, settleMs: 3_000 });
     check("Mercari 403 → PROVIDER_BLOCKED (not 'wrong password')", (await codeOf(blocked.start(user.id, "ok@test", "x"))) === "PROVIDER_BLOCKED");
+  } catch (err) {
+    // An exception mid-run must never end in "All checks passed".
+    failures++;
+    console.log(`  FAIL  run aborted — ${err instanceof Error ? `${err.name}: ${err.message}` : String(err)}`);
   } finally {
     await prisma.marketplaceConnection.deleteMany({ where: { userId: user.id } });
     await prisma.user.delete({ where: { id: user.id } }).catch(() => {});

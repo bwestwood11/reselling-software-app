@@ -23,6 +23,8 @@ export const MERCARI_LOGIN_URL = "https://www.mercari.com/login/";
 const CODE_WINDOW_MS = Number(process.env.MERCARI_LOGIN_CODE_WINDOW_MS ?? 5 * 60_000);
 const MAX_CONCURRENT_LOGINS = Number(process.env.MERCARI_LOGIN_MAX_CONCURRENT ?? 5);
 const MAX_CODE_ATTEMPTS = 3;
+/** Extra Verify clicks when Mercari's bot check answers the code with a 403 (same code). */
+const VERIFY_BLOCK_RETRIES = 2;
 
 // ── Errors (each maps to a distinct message in the route) ────────────────────────────────
 
@@ -317,11 +319,24 @@ export class MercariLoginService {
     p.busy = true;
     try {
       const entry = await this.enterCode(p.page, digits);
-      p.errors.length = 0;
-      const clicked = await p.page.evaluate(clickButtonScript("^(verify|submit|confirm|next)$"));
-      if (!clicked) await p.page.keyboard.press("Enter");
-
-      const outcome = await this.waitForOutcome(p.page, { ignoreCodeField: true });
+      // Mercari's bot check sometimes answers the verify call with a 403 even for the right code;
+      // the same code usually goes through on a later click. Retry those (never a code the page
+      // itself called invalid) before bothering the user.
+      const loginBlocked = () => p.errors.some((e) => /^(403|429) POST \/v1\/login/.test(e));
+      let clicked: string | null = null;
+      let outcome: Outcome = { kind: "none" };
+      for (let tryNo = 0; tryNo <= VERIFY_BLOCK_RETRIES; tryNo++) {
+        if (tryNo > 0) {
+          console.warn(`[mercari-login] verify got 403 — retrying (${tryNo}/${VERIFY_BLOCK_RETRIES})`);
+          await p.page.waitForTimeout(3_000 + tryNo * 2_000);
+          if (!(await this.codeStillEntered(p.page, digits))) await this.enterCode(p.page, digits);
+        }
+        p.errors.length = 0;
+        clicked = await p.page.evaluate(clickButtonScript("^(verify|submit|confirm|next)$"));
+        if (!clicked) await p.page.keyboard.press("Enter");
+        outcome = await this.waitForOutcome(p.page, { ignoreCodeField: true, stopWhen: loginBlocked });
+        if (outcome.kind === "loggedin" || outcome.kind === "invalid" || !loginBlocked()) break;
+      }
       if (outcome.kind !== "loggedin") {
         // Structure only — never the code or any field value.
         const diag = await p.page.evaluate(DIAG_SCRIPT).catch(() => null);
@@ -409,10 +424,12 @@ export class MercariLoginService {
     const timer = setTimeout(() => expirePending(userId), CODE_WINDOW_MS);
     timer.unref?.();
     const errors: string[] = [];
+    const loginHost = new URL(this.loginUrl).host;
     // Mercari's own 4xx/5xx answers while the code is checked — the real reason a code "fails".
     page.on("response", (r) => {
-      if (r.status() < 400 || !/mercari\.com/.test(r.url())) return;
+      if (r.status() < 400) return;
       const u = new URL(r.url());
+      if (u.host !== loginHost && !u.host.endsWith(".mercari.com")) return;
       if (errors.length >= 15) return;
       const line = `${r.status()} ${r.request().method()} ${u.pathname}`;
       if (u.pathname !== "/v1/login") return void errors.push(line);
@@ -437,7 +454,21 @@ export class MercariLoginService {
     return { status: "code_required", destination, expiresAt: new Date(expiresAt).toISOString() };
   }
 
-  private async waitForOutcome(page: Page, opts: { ignoreCodeField?: boolean } = {}): Promise<Outcome> {
+  /** True when the (single) visible code field still holds all the digits. Never logs the value. */
+  private async codeStillEntered(page: Page, digits: string): Promise<boolean> {
+    const boxes = page.locator(SEL.code);
+    const n = await boxes.count();
+    let joined = "";
+    for (let i = 0; i < n; i++) {
+      if (await boxes.nth(i).isVisible().catch(() => false)) joined += await boxes.nth(i).inputValue().catch(() => "");
+    }
+    return joined.replace(/\s+/g, "") === digits;
+  }
+
+  private async waitForOutcome(
+    page: Page,
+    opts: { ignoreCodeField?: boolean; stopWhen?: () => boolean } = {}
+  ): Promise<Outcome> {
     const deadline = Date.now() + this.settleMs;
     let last: Outcome = { kind: "none" };
     // After a code submit the code field is still there for a moment; give the page a beat.
@@ -449,6 +480,12 @@ export class MercariLoginService {
         last = { kind: "none" }; // navigation mid-evaluate: progress, keep polling
       }
       if (last.kind !== "none" && !(opts.ignoreCodeField && last.kind === "code")) return last;
+      // Give a just-refused request a moment to show its own message (e.g. "invalid code") first.
+      if (opts.stopWhen?.()) {
+        await page.waitForTimeout(1_500);
+        const after = (await page.evaluate(OUTCOME_SCRIPT).catch(() => last)) as Outcome;
+        return after.kind === "code" ? last : after;
+      }
       await page.waitForTimeout(750);
     }
     return last;
