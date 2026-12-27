@@ -120,9 +120,34 @@ class MercariCloudflareBrowser extends BaseMarketplaceBrowserService {
     });
   }
 
+  /**
+   * The account's session cookies (minus Cloudflare's, which belong to whichever browser earned
+   * them) with this browser's own saved cookies on top — so a Cloudflare-fallback call runs as the
+   * logged-in account, exactly like the extension's in-tab calls. normalizeCookies() accepts both
+   * the extension's and Playwright's cookie shapes.
+   */
   protected override loadCookies(connection: MarketplaceConnection | null): string | null {
-    const cookies = parseMeta(connection?.metadata).serverCookies;
-    return Array.isArray(cookies) ? JSON.stringify(cookies) : null;
+    const byName = new Map<string, unknown>();
+    let session: unknown = connection?.sessionCookies ?? null;
+    if (typeof session === "string") {
+      try {
+        session = JSON.parse(session);
+      } catch {
+        session = null;
+      }
+    }
+    if (Array.isArray(session)) {
+      for (const c of session as Array<{ name?: unknown }>) {
+        if (typeof c?.name === "string" && !/^(cf_clearance|__cf_bm|_cfuvid|__cflb|cf_chl_)/.test(c.name)) {
+          byName.set(c.name, c);
+        }
+      }
+    }
+    const server = parseMeta(connection?.metadata).serverCookies;
+    if (Array.isArray(server)) {
+      for (const c of server as Array<{ name?: unknown }>) if (typeof c?.name === "string") byName.set(c.name, c);
+    }
+    return byName.size ? JSON.stringify([...byName.values()]) : null;
   }
 
   protected override async saveCookies(userId: string, cookiesJson: string): Promise<void> {
@@ -280,26 +305,50 @@ export class MercariServerService {
     };
   }
 
-  /** Cookie header from the clearance cookies a previous browser run stored. */
-  private async clearanceCookieHeader(userId: string): Promise<string | null> {
+  /**
+   * Cookie header for plain HTTP to mercari.com — what a browser tab on mercari.com would send.
+   *
+   * The extension makes every call from inside a logged-in Mercari tab (`credentials: "include"`),
+   * so Mercari always sees the account's own cookie jar. Server calls used to send only the
+   * Cloudflare clearance cookies, and createListing then failed with a bare ValidationException.
+   * So: the user's session cookies (`sessionCookies`, captured at connect time by the extension or
+   * the email/password login), with the server browser's own cookies (`metadata.serverCookies`)
+   * layered on top. Cloudflare cookies are taken ONLY from serverCookies — cf_clearance is bound
+   * to the browser + IP that earned it, and a mismatched one would get the request challenged.
+   */
+  private async mercariCookieHeader(userId: string): Promise<string | null> {
     const connection = await this.db.marketplaceConnection.findUnique({
       where: { userId_marketplace: { userId, marketplace: MARKETPLACE } },
-      select: { metadata: true },
+      select: { metadata: true, sessionCookies: true },
     });
-    const cookies = parseMeta(connection?.metadata).serverCookies;
-    if (!Array.isArray(cookies)) return null;
+    type RawCookie = { name?: unknown; value?: unknown; domain?: unknown; expires?: unknown; expirationDate?: unknown };
     const now = Date.now() / 1000;
-    const pairs = (cookies as Array<{ name?: string; value?: string; domain?: string; expires?: number }>)
-      .filter(
-        (c) =>
-          c?.name &&
-          typeof c.value === "string" &&
-          typeof c.domain === "string" &&
-          c.domain.replace(/^\./, "").endsWith("mercari.com") &&
-          (!c.expires || c.expires < 0 || c.expires > now)
-      )
-      .map((c) => `${c.name}=${c.value}`);
-    return pairs.length ? pairs.join("; ") : null;
+    const usable = (c: RawCookie): c is { name: string; value: string; domain: string } => {
+      if (typeof c?.name !== "string" || !c.name || typeof c.value !== "string") return false;
+      if (typeof c.domain !== "string" || !c.domain.replace(/^\./, "").endsWith("mercari.com")) return false;
+      const exp = typeof c.expires === "number" ? c.expires : typeof c.expirationDate === "number" ? c.expirationDate : 0;
+      return !exp || exp < 0 || exp > now;
+    };
+    const isCloudflare = (name: string) => /^(cf_clearance|__cf_bm|_cfuvid|__cflb|cf_chl_)/.test(name);
+
+    const jar = new Map<string, string>();
+    let session: unknown = connection?.sessionCookies ?? null;
+    if (typeof session === "string") {
+      try {
+        session = JSON.parse(session);
+      } catch {
+        session = null;
+      }
+    }
+    if (Array.isArray(session)) {
+      for (const c of session as RawCookie[]) if (usable(c) && !isCloudflare(c.name)) jar.set(c.name, c.value);
+    }
+    const server = parseMeta(connection?.metadata).serverCookies;
+    if (Array.isArray(server)) {
+      for (const c of server as RawCookie[]) if (usable(c)) jar.set(c.name, c.value);
+    }
+    if (!jar.size) return null;
+    return [...jar].map(([name, value]) => `${name}=${value}`).join("; ");
   }
 
   // ── Photos ────────────────────────────────────────────────────────────────────────────
@@ -354,9 +403,14 @@ export class MercariServerService {
     form.append("map", JSON.stringify({ "1": ["variables.input.photos.0"] }));
     form.append("1", new Blob([new Uint8Array(image.buffer)], { type: image.contentType }), "photo.jpg");
 
+    // Same cookie jar the extension's in-tab upload carries, so the upload belongs to the account's
+    // session and createListing accepts the returned photo ids.
+    const headers = mercariHeaders(session, { json: false, userAgent: await this.browser.userAgentFor(userId) });
+    const cookie = await this.mercariCookieHeader(userId);
+    if (cookie) headers.Cookie = cookie;
     const res = await proxiedFetch(this.ctx(userId), MERCARI_API, {
       method: "POST",
-      headers: mercariHeaders(session, { json: false, userAgent: await this.browser.userAgentFor(userId) }),
+      headers,
       body: form,
       direct,
     });
@@ -390,7 +444,7 @@ export class MercariServerService {
     if (isCfChallengeCached(userId)) {
       console.log(`[mercari-server] Cloudflare challenge cached for ${userId} — using browser`);
     } else {
-      const cookie = await this.clearanceCookieHeader(userId);
+      const cookie = await this.mercariCookieHeader(userId);
       const headers = mercariHeaders(session, {
         json: request.method === "POST",
         userAgent: await this.browser.userAgentFor(userId),
@@ -413,7 +467,8 @@ export class MercariServerService {
         return { data, usedBrowser: false };
       }
 
-      if (cookie) cacheCfChallenge(userId);
+      // Only "challenged despite a clearance cookie" is worth caching (see cacheCfChallenge).
+      if (cookie && /(?:^|;\s*)cf_clearance=/.test(cookie)) cacheCfChallenge(userId);
       console.log(`[mercari-server] Cloudflare challenged HTTP for ${userId} — using browser`);
     }
 
