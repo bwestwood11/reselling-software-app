@@ -437,12 +437,20 @@ export class MercariServerService {
     if (images.length === 0) throw new PermanentMercariError("At least one photo is required");
 
     const session = await this.getSession(userId);
+    // zipCode is required by createListing. Like the extension, fall back to the account's
+    // default delivery address — checked BEFORE uploading photos so a doomed job costs nothing.
+    const zipCode = payload.zipCode ? String(payload.zipCode) : await this.defaultZipCode(userId);
+    if (!zipCode) {
+      throw new PermanentMercariError(
+        "Zip code missing — select a shipping address for this listing, or reconnect Mercari to sync your addresses"
+      );
+    }
     const photos = await this.uploadPhotos(userId, session, images.slice(0, 12));
 
     const { data, usedBrowser } = await this.graphql(userId, session, {
       method: "POST",
       url: MERCARI_API,
-      body: buildCreateListingBody(payload, photos.ids),
+      body: buildCreateListingBody({ ...payload, zipCode }, photos.ids),
     });
     const err = graphqlError(data);
     if (err) throw new PermanentMercariError(`Mercari rejected createListing: ${err}`);
@@ -514,6 +522,19 @@ export class MercariServerService {
     const addresses =
       (data as { data?: { deliveryAddresses?: unknown[] } })?.data?.deliveryAddresses ?? [];
     return { addresses, usedBrowser };
+  }
+
+  /** Zip of the account's default (else first) Mercari delivery address, or null. */
+  private async defaultZipCode(userId: string): Promise<string | null> {
+    try {
+      const { addresses } = await this.fetchDeliveryAddresses(userId);
+      const list = addresses as Array<{ isDefault?: boolean; zipCode1?: unknown }>;
+      const addr = list.find((a) => a?.isDefault) ?? list[0];
+      return addr?.zipCode1 ? String(addr.zipCode1) : null;
+    } catch (err) {
+      console.warn(`[mercari-server] zip fallback failed for ${userId}:`, (err as Error).message);
+      return null;
+    }
   }
 }
 

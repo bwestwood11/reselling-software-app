@@ -46,6 +46,11 @@ export interface MercariPublishPayload {
   shippingCost?: number | null; // cents
   shippingClassId?: number | null;
   shippingPackageWeight?: number; // oz
+  shippingWeightUnit?: string | null; // "OUNCE"
+  shippingPackageLength?: number | null;
+  shippingPackageWidth?: number | null;
+  shippingPackageHeight?: number | null;
+  shippingDimensionUnit?: string | null; // "INCH"
   isShippingSoyo?: boolean;
   offerConfig?: unknown;
   zipCode?: string | null;
@@ -104,24 +109,53 @@ export function parseUploadId(data: unknown): string | null {
   return id == null ? null : String(id);
 }
 
+/**
+ * USPS Ground Advantage class ids by package weight (oz, inclusive). Mirrors
+ * MERCARI_SHIPPING_CLASSES in extension/background.js — Mercari's "suggested" class.
+ */
+const MERCARI_WEIGHT_CLASSES = [
+  { id: 2549, maxWeightOz: 4 },
+  { id: 2550, maxWeightOz: 8 },
+  { id: 2509, maxWeightOz: 12 },
+  { id: 2552, maxWeightOz: 16 },
+  { id: 2553, maxWeightOz: 32 },
+  { id: 2554, maxWeightOz: 48 },
+  { id: 2555, maxWeightOz: 64 },
+  { id: 2556, maxWeightOz: 80 },
+  { id: 2557, maxWeightOz: 96 },
+];
+
+export function weightBasedShippingClassId(weightOz = 0): number {
+  return MERCARI_WEIGHT_CLASSES.find((c) => weightOz <= c.maxWeightOz)?.id ?? 2557;
+}
+
+/**
+ * The createListing body. Kept field-for-field identical to createMercariListing() in
+ * extension/background.js — that request is proven in production; the earlier server-only
+ * variant (no weight/dimension units, no package dimensions, suggested = chosen class, 80% auto
+ * price-drop floor) was rejected by Mercari with a bare ValidationException.
+ */
 export function buildCreateListingBody(payload: MercariPublishPayload, photoIds: string[]) {
   const price = payload.price;
   const conditionId = MERCARI_CONDITION_IDS[payload.condition ?? "GOOD"] ?? 4;
   const isSoyo = Boolean(payload.isShippingSoyo);
-  const classId = payload.shippingClassId ?? null;
-  const shippingClassIds = isSoyo ? [0] : classId != null ? [classId] : [];
+  const weight = payload.shippingPackageWeight ?? 8;
+  const weightClassId = weightBasedShippingClassId(weight);
+  // The user-picked class wins for shippingClassIds; Mercari's suggestion is always weight-based.
+  const shippingClassIds = isSoyo ? [0] : [payload.shippingClassId ?? weightClassId];
+  const suggestedShippingClassIds = isSoyo ? [0] : [weightClassId];
+  // SOYO requires the seller-pays payer id regardless of the job payload.
   const payerId = isSoyo ? 2 : (payload.shippingPayerId ?? 1);
 
   // Fee = 10% of (price + shipping) when the buyer pays shipping, else 10% of price.
-  // Confirmed: capture showed floor((2000 + 797) * 0.10) = 279.
   const salesFee =
     payerId === 1 && payload.shippingCost != null
       ? Math.floor((price + payload.shippingCost) * 0.1)
       : Math.floor(price * 0.1);
-  // Confirmed from capture: minPriceForAutoPriceDrop = price * 0.80 (not 0.85).
-  const minPriceForAutoPriceDrop = Math.round(price * 0.8);
+  const minPriceForAutoPriceDrop = Math.ceil(price * 0.85);
 
   const toInt = (v: unknown) => Number.parseInt(String(v), 10);
+  const { shippingPackageLength: len, shippingPackageHeight: hgt, shippingPackageWidth: wid } = payload;
 
   return {
     operationName: "createListing",
@@ -129,21 +163,26 @@ export function buildCreateListingBody(payload: MercariPublishPayload, photoIds:
       input: {
         photoIds,
         name: payload.title,
-        price,
         description: payload.description ?? "",
-        categoryId: toInt(payload.categoryId),
+        price,
         conditionId,
+        salesFee,
+        categoryId: toInt(payload.categoryId),
         shippingPayerId: payerId,
         shippingClassIds,
-        suggestedShippingClassIds: shippingClassIds,
-        shippingPackageWeight: payload.shippingPackageWeight ?? 8,
+        suggestedShippingClassIds,
+        shippingPackageWeight: weight,
+        shippingWeightUnit: payload.shippingWeightUnit || "OUNCE",
+        shippingDimensionUnit: payload.shippingDimensionUnit || "INCH",
         minPriceForAutoPriceDrop,
-        salesFee,
+        ...(isSoyo ? { isShippingSoyo: true } : {}),
+        ...(len == null ? {} : { shippingPackageLength: len }),
+        ...(hgt == null ? {} : { shippingPackageHeight: hgt }),
+        ...(wid == null ? {} : { shippingPackageWidth: wid }),
+        ...(payload.offerConfig ? { offerConfig: payload.offerConfig } : {}),
+        ...(payload.zipCode ? { zipCode: String(payload.zipCode) } : {}),
         ...(payload.brandId ? { brandId: toInt(payload.brandId) } : {}),
         ...(payload.sizeId ? { sizeId: toInt(payload.sizeId) } : {}),
-        ...(payload.zipCode ? { zipCode: String(payload.zipCode) } : {}),
-        ...(payload.offerConfig ? { offerConfig: payload.offerConfig } : {}),
-        ...(isSoyo ? { isShippingSoyo: true } : {}),
       },
     },
     extensions: persisted(MERCARI_HASHES.createListing),

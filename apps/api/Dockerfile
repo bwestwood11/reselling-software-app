@@ -1,5 +1,8 @@
 # Node 22+ is required: undici@8 (ProxyAgent, used for ZenRows proxy mode) needs
 # worker_threads.markAsUncloneable, which does not exist on Node 20.
+# PINNED on purpose (both FROM lines): newer Node 22 releases get Cloudflare-challenged by
+# Mercari over the residential proxy (TLS fingerprint), which breaks server-side Mercari posting.
+# Before bumping, rerun /api/internal/proxy-tests/mercari-cloudflare and mercari-upload on Railway.
 FROM node:22.17.0-slim AS base
 RUN corepack enable pnpm
 
